@@ -6,21 +6,27 @@ on:
   issue_comment:
     types: [created]
 
-# Un solo triage a la vez por issue: si se edita dos veces seguidas,
-# la ejecucion anterior se cancela y gana la mas reciente.
+# Un solo triage a la vez por issue, en cola y SIN cancelar al anterior.
+# cancel-in-progress debe quedarse en false: el comentario que publica Claude
+# (como claude[bot], con token de App) dispara issue_comment, y la concurrencia
+# se evalua ANTES que el `if` del job, asi que ese run -aunque termine skipped-
+# cancelaria el triage que todavia esta corriendo.
 concurrency:
   group: issue-triage-${{ github.event.issue.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   triage:
     # - Nunca en PRs (los PR tambien emiten issue_comment).
-    # - Nunca en respuesta a bots (evita bucles con el propio comentario de Claude).
+    # - Nunca en respuesta a bots: corta el bucle del propio comentario de Claude.
+    # - Ni sobre el comentario de triage, por si algun dia no llega como Bot.
     # - Los comentarios con @claude los atiende claude.yml, no este workflow.
     if: |
       !github.event.issue.pull_request &&
       github.event.sender.type != 'Bot' &&
-      (github.event_name == 'issues' || !contains(github.event.comment.body, '@claude'))
+      (github.event_name == 'issues' ||
+        (!contains(github.event.comment.body, '@claude') &&
+         !startsWith(github.event.comment.body, '<!-- claude-triage -->')))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -35,8 +41,10 @@ jobs:
       - name: Triage issue with Claude
         uses: anthropics/claude-code-action@v1
         env:
-          # gh CLI dentro de Bash. Con GITHUB_TOKEN las etiquetas y comentarios
-          # que escriba Claude NO vuelven a disparar workflows (anti-bucle).
+          # Respaldo para el gh CLI dentro de Bash. Ojo: la action mintea su propio
+          # token de GitHub App y escribe como claude[bot], asi que esto NO evita
+          # que las escrituras disparen workflows; de eso se encargan el `if` de
+          # arriba y cancel-in-progress: false.
           GH_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
