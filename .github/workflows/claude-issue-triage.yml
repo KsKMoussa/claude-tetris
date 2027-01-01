@@ -1,0 +1,119 @@
+name: Claude Issue Triage
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created]
+
+# Un solo triage a la vez por issue: si se edita dos veces seguidas,
+# la ejecucion anterior se cancela y gana la mas reciente.
+concurrency:
+  group: issue-triage-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  triage:
+    # - Nunca en PRs (los PR tambien emiten issue_comment).
+    # - Nunca en respuesta a bots (evita bucles con el propio comentario de Claude).
+    # - Los comentarios con @claude los atiende claude.yml, no este workflow.
+    if: |
+      !github.event.issue.pull_request &&
+      github.event.sender.type != 'Bot' &&
+      (github.event_name == 'issues' || !contains(github.event.comment.body, '@claude'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Triage issue with Claude
+        uses: anthropics/claude-code-action@v1
+        env:
+          # gh CLI dentro de Bash. Con GITHUB_TOKEN las etiquetas y comentarios
+          # que escriba Claude NO vuelven a disparar workflows (anti-bucle).
+          GH_TOKEN: ${{ github.token }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_args: >-
+            --allowedTools "Read,Grep,Glob,Bash(gh issue view:*),Bash(gh label list:*),Bash(gh issue edit:*),Bash(gh api:*)"
+            --max-turns 30
+          prompt: |
+            Eres el triador de issues del repositorio ${{ github.repository }}, un Tetris en
+            JavaScript vanilla (tres archivos: index.html, style.css, game.js; sin build, sin
+            dependencias, sin tests). Lee CLAUDE.md y README.md antes de diagnosticar: describen
+            la arquitectura y las constantes ajustables.
+
+            Trabaja sobre el issue #${{ github.event.issue.number }}.
+
+            PASO 1 - Entender
+            - `gh issue view ${{ github.event.issue.number }} --json number,title,body,labels,comments`
+            - Lee el codigo relevante (Read/Grep/Glob) para confirmar o descartar lo que afirma el
+              issue. No especules: si el issue dice que algo falla, busca la linea concreta.
+
+            PASO 2 - Etiquetas
+            - `gh label list` para ver las etiquetas existentes.
+            - Usa UNICAMENTE etiquetas que ya existan. No crees etiquetas nuevas.
+            - Aplica las que correspondan con
+              `gh issue edit ${{ github.event.issue.number }} --add-label "a,b"`.
+            - Quita con `--remove-label` solo las que claramente ya no apliquen.
+            - Criterio: `bug` = comportamiento roto; `enhancement` = funcionalidad nueva;
+              `documentation` = README/CLAUDE.md; `question` = duda, no trabajo;
+              `accessibility` = barrera para personas con discapacidad;
+              `invalid` / `duplicate` / `wontfix` solo con evidencia clara;
+              `good first issue` = cambio pequeno y localizado; `help wanted` = requiere decision
+              de producto o trabajo amplio.
+
+            PASO 3 - Diagnostico
+            Escribe un diagnostico EN ESPANOL con exactamente estas secciones en markdown:
+
+            ## Resumen
+            Una o dos frases: que pide el issue y de que tipo es.
+
+            ## Verificacion en el codigo
+            Que confirmaste leyendo el repositorio, citando `archivo:linea` (p. ej. `game.js:43`).
+            Di explicitamente si NO pudiste reproducir o confirmar algo.
+
+            ## Causa raiz probable
+            El mecanismo concreto, no la categoria. Si es una feature nueva, indica en su lugar
+            que parte de la arquitectura hay que tocar y por que.
+
+            ## Areas afectadas
+            Lista de `archivo:linea` -> que cambia ahi. Incluye los efectos cruzados que documenta
+            CLAUDE.md cuando apliquen: canvas con tamano fijo en index.html al tocar
+            COLS/ROWS/BLOCK, init() como unico punto de reset de estado, el valor de celda que
+            indexa a la vez PIECES y COLORS, el loop que siempre re-arma requestAnimationFrame,
+            updateHUD() explicito tras cambiar score/lines/level, las dos paletas de color
+            mantenidas a mano, y README.md si cambian comportamiento, controles o constantes.
+
+            ## Plan de solucion propuesto
+            Pasos numerados y accionables, en el orden en que deben implementarse. Este plan es el
+            insumo para escribir el codigo despues: debe ser lo bastante concreto para que alguien
+            lo implemente sin volver a investigar.
+
+            ## Riesgos y efectos colaterales
+            Que se puede romper. Incluye como verificarlo a mano (abrir index.html, que jugar,
+            que mirar en la consola), porque el proyecto no tiene tests.
+
+            ## Preguntas abiertas
+            Lo que falta por aclarar, o "Ninguna".
+
+            PASO 4 - Publicar
+            El comentario debe empezar con la linea literal `<!-- claude-triage -->`.
+            Antes de publicar, busca un comentario previo de triage:
+            `gh api repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments --jq '.[] | select(.body | startswith("<!-- claude-triage -->")) | .id'`
+            - Si existe, ACTUALIZA ese comentario (no crees uno nuevo):
+              `gh api -X PATCH repos/${{ github.repository }}/issues/comments/<id> -F body=@-` con el
+              cuerpo por stdin.
+            - Si no existe, crea uno:
+              `gh api repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments -F body=@-`
+            Pasa el cuerpo por stdin con un heredoc para no pelear con el escapado de markdown.
+
+            Reglas: no modifiques el titulo ni el cuerpo del issue, no cierres el issue, no toques
+            codigo del repositorio, no abras PRs. Tu unica salida son las etiquetas y ese
+            comentario de diagnostico.
