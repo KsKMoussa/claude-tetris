@@ -85,6 +85,9 @@ Después abre `http://localhost:8000` en el navegador.
 | `↓`       | Soft drop (bajar más rápido)      |
 | `Espacio` | Hard drop (caída instantánea)     |
 | `P`       | Pausar / reanudar                 |
+| `T`       | Alternar modo claro / oscuro      |
+
+El tema también se cambia con el botón del panel lateral. La elección se guarda en `localStorage` (clave `tetris-theme`), se mantiene al reiniciar la partida y funciona también en pausa y game over. Por defecto se usa el modo oscuro.
 
 ---
 
